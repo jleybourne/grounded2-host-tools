@@ -1,24 +1,25 @@
 -- Grounded 2 Host Tools: an in-game host menu.
--- F7 opens/closes. Up/Down (or Numpad 8/2) select, Left/Right (Numpad 4/6) change values,
--- Enter (Numpad 5) runs, Backspace goes back. PageUp/PageDown scroll long lists.
+-- F7 opens/closes. Q/E switch tabs. Up/Down select, Left/Right change values,
+-- Enter runs, Backspace goes back, Esc closes. The mouse works too (hover + click).
 local U = require("util")
 local G = require("game")
 local UI = require("ui")
 
-local VERSION = "0.2.0"
+local VERSION = "0.3.0"
 
 local open = false
-local stack = {}          -- { page = fn, args = {...}, sel = 1 }
-local status, statusUntil = "", 0
+local tab = 1
+local stack = {}          -- pages within the current tab: { page, args, sel }
+local status, statusOk, statusUntil = "", true, 0
 local giveQty = 1
 local timeHour = 12
 local timeSpeed = 1.0
-local setOpen -- defined below; forward-declared so pages can close the menu
+local meFlags = {}
 local QTYS = { 1, 5, 10, 25, 50, 100, 250, 999 }
+local setOpen -- forward-declared
 
 local function setStatus(ok, msg)
-    status = (ok and "" or "! ") .. tostring(msg or "")
-    statusUntil = os.clock() + 4
+    status, statusOk, statusUntil = tostring(msg or ""), ok ~= false, os.clock() + 4
 end
 
 local function run(fn)
@@ -28,70 +29,90 @@ local function run(fn)
 end
 
 ------------------------------------------------------------------------
--- Pages. Each returns { title = string, items = { ... } }.
--- Item kinds: action (run), page (open), toggle (get/set), number (get/left/right), info.
+-- Item helpers. Kinds: heading, action, page, toggle, number, info.
 ------------------------------------------------------------------------
 
-local Pages = {}
+local function H(label) return { kind = "heading", label = label } end
 
-local function hostOnly(item)
+local function host(item)
     if not G.isHost() then item.disabled = true end
     return item
 end
 
-function Pages.main()
-    local host = G.isHost()
-    return {
-        title = host and ("Host Tools " .. VERSION) or ("Host Tools " .. VERSION .. "  (not hosting)"),
-        items = {
-            { kind = "page", label = "Players", page = Pages.players },
-            { kind = "page", label = "Give items (me)", page = Pages.giveCats, args = { "__me" } },
-            { kind = "page", label = "Party", page = Pages.party },
-            { kind = "page", label = "World and time", page = Pages.world },
-            { kind = "page", label = "Unlocks and progress", page = Pages.unlocks },
-            { kind = "page", label = "Movement and cheats (me)", page = Pages.me },
-            { kind = "action", label = "Close menu", run = function() setOpen(false) end },
-        },
-    }
+local function act(label, fn, opts)
+    local it = { kind = "action", label = label, run = fn }
+    if opts then for k, v in pairs(opts) do it[k] = v end end
+    return host(it)
 end
 
+local function cheat(label, name, ...)
+    local a = { ... }
+    return act(label, function() return G.cheat(name, table.unpack(a)) end)
+end
+
+------------------------------------------------------------------------
+-- Pages
+------------------------------------------------------------------------
+
+local Pages = {}
+
 function Pages.players()
-    local items = {}
+    local items = { H("In this game") }
     for _, p in ipairs(G.players()) do
-        local tag = p.isLocal and "  (you)" or ""
-        local flags = {}
-        if G.flag(p.name, "god") then flags[#flags + 1] = "god" end
-        if G.flag(p.name, "food") then flags[#flags + 1] = "fed" end
-        if G.flag(p.name, "stamina") then flags[#flags + 1] = "stam" end
-        local f = #flags > 0 and ("  [" .. table.concat(flags, ",") .. "]") or ""
-        items[#items + 1] = { kind = "page", label = p.name .. tag .. f, page = Pages.player, args = { p.name } }
+        local tags = {}
+        if G.flag(p.name, "god") then tags[#tags + 1] = "god" end
+        if G.flag(p.name, "frozen") then tags[#tags + 1] = "frozen" end
+        if G.flag(p.name, "food") then tags[#tags + 1] = "fed" end
+        if G.flag(p.name, "stamina") then tags[#tags + 1] = "stamina" end
+        items[#items + 1] = { kind = "page", label = p.name .. (p.isLocal and "  (you)" or ""),
+            value = #tags > 0 and table.concat(tags, " ") or nil, page = Pages.player, args = { p.name } }
     end
-    if #items == 0 then items[1] = { kind = "info", label = "No players found (load into a world)" } end
-    return { title = "Players (" .. #items .. ")", items = items }
+    if #items == 1 then items[2] = { kind = "info", label = "No players yet. Load into a world first." } end
+    return { title = "Players", items = items }
 end
 
 function Pages.player(name)
     local p = G.findPlayer(name)
-    if not p then return { title = name, items = { { kind = "info", label = "Player left the game" } } } end
-    local function with(fn) return function() local q = G.findPlayer(name); if not q then return false, "Player left" end return fn(q.pc) end end
+    if not p then return { title = name, items = { { kind = "info", label = "That player has left the game." } } } end
+    local function with(fn, ...)
+        local a = { ... }
+        return function()
+            local q = G.findPlayer(name)
+            if not q then return false, "Player left" end
+            return fn(q.pc, table.unpack(a))
+        end
+    end
+    local function flag(label, key, setter)
+        return host({ kind = "toggle", label = label, get = function() return G.flag(name, key) end,
+            set = function(v) return with(setter or function(pc, on) return G.setFlag(pc, key, on) end, v)() end })
+    end
     local items = {
-        hostOnly({ kind = "toggle", label = "God mode", get = function() return G.flag(name, "god") end,
-            set = function(v) return with(function(pc) return G.setFlag(pc, "god", v) end)() end }),
-        hostOnly({ kind = "toggle", label = "No hunger / thirst", get = function() return G.flag(name, "food") end,
-            set = function(v) return with(function(pc) return G.setFlag(pc, "food", v) end)() end }),
-        hostOnly({ kind = "toggle", label = "Infinite stamina", get = function() return G.flag(name, "stamina") end,
-            set = function(v) return with(function(pc) return G.setFlag(pc, "stamina", v) end)() end }),
-        hostOnly({ kind = "action", label = "Heal fully (health, food, water, stamina)", run = with(G.heal) }),
-        hostOnly({ kind = "action", label = "Revive", run = with(G.revive) }),
-        hostOnly({ kind = "page", label = "Give items...", page = Pages.giveCats, args = { name } }),
+        H("Protect"),
+        flag("God mode", "god"),
+        flag("No hunger or thirst", "food"),
+        flag("Infinite stamina", "stamina"),
+        act("Heal fully", with(G.heal)),
+        act("Revive", with(G.revive)),
+        H("Give"),
+        host({ kind = "page", label = "Give items", page = Pages.giveCats, args = { name } }),
     }
     if not p.isLocal then
-        items[#items + 1] = { kind = "action", label = "Teleport to them", run = with(G.teleportTo) }
-        items[#items + 1] = hostOnly({ kind = "action", label = "Bring them to me", run = with(G.bring) })
-        items[#items + 1] = hostOnly({ kind = "action", label = "Kill", run = with(G.kill) })
-        items[#items + 1] = hostOnly({ kind = "action", label = "Kick", run = with(G.kick) })
+        local more = {
+            H("Move"),
+            { kind = "action", label = "Teleport to them", run = with(G.teleportTo) },
+            act("Bring them to me", with(G.bring)),
+            flag("Freeze in place", "frozen", function(pc, on) return G.setFrozen(pc, on) end),
+            act("Launch into the air", with(G.launch)),
+            H("Troll"),
+            act("Hurt (25%)", with(G.hurt, 0.25)),
+            act("Starve and dehydrate", with(G.starve)),
+            act("Clear inventory", with(G.clearInventory), { danger = true }),
+            act("Kill", with(G.kill), { danger = true }),
+            act("Kick from game", with(G.kick), { danger = true }),
+        }
+        for _, it in ipairs(more) do items[#items + 1] = it end
     end
-    return { title = "Player: " .. name, items = items }
+    return { title = name, items = items }
 end
 
 local function qtyItem()
@@ -104,25 +125,25 @@ local function qtyItem()
 end
 
 function Pages.giveCats(target)
-    local items = { qtyItem() }
+    local who = target == "__me" and "you" or target
+    local items = { H("Giving to " .. who), qtyItem(), H("Categories") }
     for _, cat in ipairs(G.loadItems()) do
-        items[#items + 1] = { kind = "page", label = string.format("%s  (%d)", cat.name, #cat.rows), page = Pages.giveItems, args = { target, cat } }
+        items[#items + 1] = { kind = "page", label = cat.name, value = tostring(#cat.rows), page = Pages.giveItems, args = { target, cat } }
     end
-    local who = target == "__me" and "me" or target
-    return { title = "Give items to " .. who, items = items }
+    return { title = "Items", items = items }
 end
 
 function Pages.giveItems(target, cat)
-    local items = { qtyItem() }
+    local items = { qtyItem(), H(cat.name) }
     for _, row in ipairs(cat.rows) do
-        items[#items + 1] = hostOnly({ kind = "action", label = row, run = function()
+        items[#items + 1] = act(row, function()
             local pc
             if target == "__me" then pc = G.localPC() else local p = G.findPlayer(target); pc = p and p.pc end
             if not pc then return false, "Player not found" end
             return G.giveItem(pc, cat, row, giveQty)
-        end })
+        end)
     end
-    return { title = cat.name .. "  (give " .. giveQty .. ")", items = items }
+    return { title = cat.name, items = items }
 end
 
 function Pages.party()
@@ -134,80 +155,106 @@ function Pages.party()
         end
     end
     return { title = "Party", items = {
-        hostOnly({ kind = "action", label = "Teleport everyone to me", run = function() return G.cheat("TeleportPartyToMe") end }),
-        hostOnly({ kind = "action", label = "Heal everyone", run = all(G.heal, "Healed") }),
-        hostOnly({ kind = "action", label = "Revive everyone", run = all(G.revive, "Revived") }),
-        hostOnly({ kind = "action", label = "God mode ON for everyone", run = all(function(pc) return G.setFlag(pc, "god", true) end, "God mode on for") }),
-        hostOnly({ kind = "action", label = "God mode OFF for everyone", run = all(function(pc) return G.setFlag(pc, "god", false) end, "God mode off for") }),
-        hostOnly({ kind = "action", label = "Recover dropped backpacks", run = function() return G.cheat("RecoverBackpacks") end }),
-        hostOnly({ kind = "action", label = "Complete active party quests", run = function() return G.cheat("CompleteActivePartyQuests", false) end }),
-        hostOnly({ kind = "action", label = "Repair all items", run = function() return G.cheat("RepairAllItems") end }),
+        H("Everyone"),
+        cheat("Teleport everyone to me", "TeleportPartyToMe"),
+        act("Heal everyone", all(G.heal, "Healed")),
+        act("Revive everyone", all(G.revive, "Revived")),
+        act("God mode on for everyone", all(function(pc) return G.setFlag(pc, "god", true) end, "God mode on for")),
+        act("God mode off for everyone", all(function(pc) return G.setFlag(pc, "god", false) end, "God mode off for")),
+        H("Progress"),
+        cheat("Recover dropped backpacks", "RecoverBackpacks"),
+        cheat("Complete active party quests", "CompleteActivePartyQuests", false),
+        cheat("Repair all items", "RepairAllItems"),
     } }
 end
 
 function Pages.world()
-    return { title = "World and time", items = {
+    return { title = "World", items = {
+        H("Time"),
         { kind = "number", label = "Hour", get = function() return string.format("%02d:00", timeHour) end,
             step = function(d) timeHour = (timeHour + d) % 24 end },
-        hostOnly({ kind = "action", label = "Set time to that hour", run = function() return G.cheat("SetTime", timeHour, false) end }),
-        hostOnly({ kind = "action", label = "Set and lock time at that hour", run = function() return G.cheat("SetTime", timeHour, true) end }),
-        { kind = "number", label = "Time speed", get = function() return string.format("x%.2g", timeSpeed) end,
+        act("Set time to that hour", function() return G.cheat("SetTime", timeHour, false) end),
+        act("Set and lock time", function() return G.cheat("SetTime", timeHour, true) end),
+        { kind = "number", label = "Time speed", get = function() return string.format("x%g", timeSpeed) end,
             step = function(d)
                 local v = { 0, 0.25, 0.5, 1, 2, 5, 10, 30, 60 }
                 local idx = 4
                 for i, s in ipairs(v) do if s == timeSpeed then idx = i end end
                 timeSpeed = v[U.clamp(idx + d, 1, #v)]
             end },
-        hostOnly({ kind = "action", label = "Apply time speed", run = function() return G.cheat("TimeSpeed", timeSpeed) end }),
-        hostOnly({ kind = "action", label = "Skip 6 hours", run = function() return G.cheat("AdvanceTimeByHours", 6) end }),
-        hostOnly({ kind = "action", label = "Kill all spawned creatures", run = function() return G.cheat("KillAllSpawnedCreatures") end }),
-        hostOnly({ kind = "action", label = "Respawn foliage and resources", run = function() return G.cheat("ForceRespawnFoliage") end }),
-        hostOnly({ kind = "action", label = "End current wave / raid", run = function() return G.cheat("ForceEndWave") end }),
-        hostOnly({ kind = "action", label = "Reveal whole map", run = function() return G.cheat("RevealMapFogOfWar") end }),
+        act("Apply time speed", function() return G.cheat("TimeSpeed", timeSpeed) end),
+        cheat("Skip 6 hours", "AdvanceTimeByHours", 6),
+        H("World"),
+        cheat("Kill all spawned creatures", "KillAllSpawnedCreatures"),
+        cheat("Respawn foliage and resources", "ForceRespawnFoliage"),
+        cheat("End current wave or raid", "ForceEndWave"),
+        cheat("Reveal whole map", "RevealMapFogOfWar"),
     } }
 end
 
 function Pages.unlocks()
-    local function c(label, fn, ...) local a = { ... }; return hostOnly({ kind = "action", label = label, run = function() return G.cheat(fn, table.unpack(a)) end }) end
-    return { title = "Unlocks and progress", items = {
-        c("Unlock all recipes", "UnlockAllRecipes", 0),
-        c("Unlock all tech trees", "UnlockAllTechTrees"),
-        c("Unlock all tech tree recipes", "UnlockAllTechTreeRecipes"),
-        c("Research all items", "ResearchAllItems"),
-        c("Unlock all perks", "UnlockAllPerks"),
-        c("Unlock all key items", "UnlockAllKeyItems"),
-        c("Discover all points of interest", "UnlockAllPOIs"),
-        c("Add 1000 science", "AddScience", 1000),
-        c("Add 10 personal upgrade points", "AddPersonalUpgradePoints", 10),
-        c("Add 10 party upgrade points", "AddPartyUpgradePoints", 10),
-        c("Build all placed blueprints", "BuildAllBuildings"),
+    return { title = "Unlocks", items = {
+        H("Crafting"),
+        cheat("Unlock all recipes", "UnlockAllRecipes", 0),
+        cheat("Unlock all tech trees", "UnlockAllTechTrees"),
+        cheat("Unlock all tech tree recipes", "UnlockAllTechTreeRecipes"),
+        cheat("Research all items", "ResearchAllItems"),
+        H("Progress"),
+        cheat("Unlock all perks", "UnlockAllPerks"),
+        cheat("Unlock all key items", "UnlockAllKeyItems"),
+        cheat("Discover all points of interest", "UnlockAllPOIs"),
+        cheat("Add 1000 science", "AddScience", 1000),
+        cheat("Add 10 personal upgrade points", "AddPersonalUpgradePoints", 10),
+        cheat("Add 10 party upgrade points", "AddPartyUpgradePoints", 10),
+        cheat("Build all placed blueprints", "BuildAllBuildings"),
     } }
 end
 
 function Pages.me()
-    local cheatFlags = Pages._meFlags or {}
-    Pages._meFlags = cheatFlags
+    local me = G.localPC()
+    local myName = me and G.playerName(me) or ""
     local function tog(label, key, onFn, offFn)
-        return hostOnly({ kind = "toggle", label = label, get = function() return cheatFlags[key] == true end,
-            set = function(v)
-                cheatFlags[key] = v
-                if v then return G.cheat(onFn) end
-                return G.cheat(offFn)
-            end })
+        return host({ kind = "toggle", label = label, get = function() return meFlags[key] == true end,
+            set = function(v) meFlags[key] = v; return G.cheat(v and onFn or offFn) end })
     end
-    return { title = "Movement and cheats (me)", items = {
+    local function flag(label, key)
+        return host({ kind = "toggle", label = label, get = function() return G.flag(myName, key) end,
+            set = function(v) local pc = G.localPC(); if not pc then return false, "No player" end; return G.setFlag(pc, key, v) end })
+    end
+    return { title = "Me", items = {
+        H("Survival"),
+        flag("God mode", "god"),
+        flag("No hunger or thirst", "food"),
+        flag("Infinite stamina", "stamina"),
+        cheat("Full restore", "FullRestore"),
+        H("Movement"),
         tog("Fly", "fly", "Fly", "Walk"),
-        tog("Ghost (fly through walls)", "ghost", "Ghost", "Walk"),
-        hostOnly({ kind = "action", label = "One-hit kills (toggle)", run = function() return G.cheat("InfiniteDamage") end }),
-        hostOnly({ kind = "action", label = "Full restore", run = function() return G.cheat("FullRestore") end }),
-        hostOnly({ kind = "action", label = "Tame nearest creature", run = function() return G.cheat("TameNearest") end }),
-        { kind = "action", label = "Toggle HUD", run = function() return G.cheat("ToggleHUD") end },
+        tog("Ghost (through walls)", "ghost", "Ghost", "Walk"),
+        H("Combat and pets"),
+        cheat("One-hit kills (toggle)", "InfiniteDamage"),
+        cheat("Tame nearest creature", "TameNearest"),
+        host({ kind = "page", label = "Give myself items", page = Pages.giveCats, args = { "__me" } }),
+        H("Display"),
+        { kind = "action", label = "Toggle game HUD", run = function() return G.cheat("ToggleHUD") end },
     } }
 end
 
+local TABS = {
+    { name = "Players", page = Pages.players },
+    { name = "Me", page = Pages.me },
+    { name = "Party", page = Pages.party },
+    { name = "World", page = Pages.world },
+    { name = "Unlocks", page = Pages.unlocks },
+    { name = "Items", page = Pages.giveCats, args = { "__me" } },
+}
+
 ------------------------------------------------------------------------
--- Navigation and rendering
+-- Navigation
 ------------------------------------------------------------------------
+
+local view = { first = 1, page = nil } -- last rendered window, for mouse mapping
+
+local function selectable(it) return it ~= nil and it.kind ~= "heading" end
 
 local function current()
     local top = stack[#stack]
@@ -217,50 +264,17 @@ local function current()
         U.log("page error: %s", tostring(page))
         page = { title = "Error", items = { { kind = "info", label = tostring(page) } } }
     end
-    top.sel = U.clamp(top.sel or 1, 1, math.max(1, #page.items))
+    local n = #page.items
+    top.sel = U.clamp(top.sel or 1, 1, math.max(1, n))
+    if not selectable(page.items[top.sel]) then
+        for i = top.sel, n do if selectable(page.items[i]) then top.sel = i; break end end
+    end
     return top, page
 end
 
-local function itemCells(it)
-    local label, value, color = it.label or "", "", nil
-    if it.kind == "page" then value = ">" ; color = UI.C.hint end
-    if it.kind == "toggle" then
-        local on = it.get()
-        value = on and "ON" or "OFF"
-        color = on and UI.C.on or UI.C.off
-    end
-    if it.kind == "number" then value = "<  " .. it.get() .. "  >" end
-    if it.kind == "info" then color = UI.C.hint end
-    return label, value, color
-end
-
-local function render()
-    if not open then return end
-    local top, page = current()
-    if not top then return end
-    local crumbs = {}
-    for _, s in ipairs(stack) do crumbs[#crumbs + 1] = s.title or "?" end
-    top.title = page.title
-    crumbs[#crumbs] = page.title
-    local model = { crumb = table.concat(crumbs, "   /   "), rows = {} }
-    local visible = UI.ROWS
-    local first = 1
-    if top.sel > visible then first = top.sel - visible + 1 end
-    for i = first, math.min(#page.items, first + visible - 1) do
-        local it = page.items[i]
-        local label, value, color = itemCells(it)
-        model.rows[#model.rows + 1] = { label = label, value = value, valueColor = color,
-            selected = (i == top.sel), disabled = it.disabled }
-    end
-    if os.clock() < statusUntil and status ~= "" then
-        model.status = status
-        model.statusColor = status:sub(1, 2) == "! " and UI.C.bad or UI.C.good
-    else
-        local more = #page.items > visible and string.format("   (%d more, PgUp/PgDn)", #page.items - visible) or ""
-        model.status = string.format("%d / %d%s", top.sel, #page.items, more)
-        model.statusColor = UI.C.hint
-    end
-    UI.render(model)
+local function openTab(i)
+    tab = ((i - 1) % #TABS) + 1
+    stack = { { page = TABS[tab].page, args = TABS[tab].args or {}, sel = 1 } }
 end
 
 local function move(d)
@@ -268,14 +282,26 @@ local function move(d)
     if not top then return end
     local n = #page.items
     if n == 0 then return end
-    top.sel = ((top.sel - 1 + d) % n) + 1
+    local dir = d > 0 and 1 or -1
+    local s = top.sel
+    for _ = 1, math.abs(d) do
+        local nxt = s + dir
+        while nxt >= 1 and nxt <= n and not selectable(page.items[nxt]) do nxt = nxt + dir end
+        if nxt < 1 or nxt > n then
+            if math.abs(d) == 1 then -- single steps wrap around
+                nxt = dir > 0 and 1 or n
+                while nxt >= 1 and nxt <= n and not selectable(page.items[nxt]) do nxt = nxt + dir end
+                if nxt >= 1 and nxt <= n then s = nxt end
+            end
+            break
+        end
+        s = nxt
+    end
+    top.sel = s
 end
 
-local function activate()
-    local top, page = current()
-    if not top then return end
-    local it = page.items[top.sel]
-    if not it then return end
+local function activateItem(it)
+    if not it or it.kind == "heading" or it.kind == "info" then return end
     if it.disabled then setStatus(false, "Only the host can do that"); return end
     if it.kind == "page" then
         stack[#stack + 1] = { page = it.page, args = it.args or {}, sel = 1 }
@@ -288,6 +314,11 @@ local function activate()
     end
 end
 
+local function activate()
+    local top, page = current()
+    if top then activateItem(page.items[top.sel]) end
+end
+
 local function change(d)
     local top, page = current()
     if not top then return end
@@ -297,24 +328,84 @@ local function change(d)
     else move(d * 10) end
 end
 
+local function back()
+    if #stack > 1 then stack[#stack] = nil else setOpen(false) end
+end
+
+------------------------------------------------------------------------
+-- Render
+------------------------------------------------------------------------
+
+local function render()
+    if not open then return end
+    local top, page = current()
+    if not top then return end
+    local n, visible = #page.items, UI.ROWS
+    local first = (view.page == top) and view.first or 1
+    if top.sel < first then first = top.sel end
+    if top.sel > first + visible - 1 then first = top.sel - visible + 1 end
+    if first > 1 and first == top.sel and page.items[first - 1] and page.items[first - 1].kind == "heading" then
+        first = first - 1 -- keep a section heading visible above its first row
+    end
+    first = U.clamp(first, 1, math.max(1, n - visible + 1))
+    view.first, view.page = first, top
+
+    local rows = {}
+    for i = first, math.min(n, first + visible - 1) do
+        local it = page.items[i]
+        local value = it.value
+        if it.kind == "number" then value = "<  " .. it.get() .. "  >" end
+        rows[#rows + 1] = {
+            heading = it.kind == "heading", kind = it.kind, label = it.label, value = value,
+            on = it.kind == "toggle" and it.get() or false,
+            selected = i == top.sel, disabled = it.disabled, danger = it.danger,
+        }
+    end
+
+    local tabNames = {}
+    for i, t in ipairs(TABS) do tabNames[i] = t.name end
+
+    local role = "OFFLINE"
+    if G.localPC() then role = G.isHost() and "HOST" or "GUEST" end
+
+    local st, sc
+    if os.clock() < statusUntil and status ~= "" then
+        st, sc = status, statusOk and UI.C.good or UI.C.bad
+    else
+        local crumbs = {}
+        for i, s in ipairs(stack) do
+            if i > 1 then
+                local ok, pg = pcall(s.page, table.unpack(s.args or {}))
+                crumbs[#crumbs + 1] = ok and pg.title or "?"
+            end
+        end
+        st = #crumbs > 0 and (TABS[tab].name .. "  /  " .. table.concat(crumbs, "  /  ") .. "      Backspace to go back")
+            or ("Host Tools " .. VERSION)
+        sc = UI.C.muted
+    end
+
+    UI.render({
+        role = role, tabs = tabNames, tab = tab, rows = rows,
+        above = first - 1, below = math.max(0, n - (first + visible - 1)),
+        status = st, statusColor = sc,
+    })
+end
+
+------------------------------------------------------------------------
+-- Open / close and input
+------------------------------------------------------------------------
+
 setOpen = function(on)
     open = on
     if on then
         if not UI.valid() then UI.build() end
-        stack = { { page = Pages.main, args = {}, sel = 1 } }
+        if #stack == 0 then openTab(tab) end
     end
     G.setMenuOpen(on)
     UI.show(on, G.localPC())
     render()
 end
 
-local function back()
-    if #stack > 1 then stack[#stack] = nil else setOpen(false) end
-end
-
-local function toggleMenu() setOpen(not open) end
-
--- Key handlers run off the game thread; marshal everything onto it.
 local function bind(key, fn, needsOpen)
     RegisterKeyBind(key, function()
         U.game(function()
@@ -325,7 +416,10 @@ local function bind(key, fn, needsOpen)
     end)
 end
 
-bind(Key.F7, toggleMenu, false)
+bind(Key.F7, function() setOpen(not open) end, false)
+bind(Key.ESCAPE, function() setOpen(false) end, true)
+bind(Key.Q, function() openTab(tab - 1) end, true)
+bind(Key.E, function() openTab(tab + 1) end, true)
 bind(Key.UP_ARROW, function() move(-1) end, true)
 bind(Key.DOWN_ARROW, function() move(1) end, true)
 bind(Key.NUM_EIGHT, function() move(-1) end, true)
@@ -339,9 +433,32 @@ bind(Key.PAGE_DOWN, function() move(10) end, true)
 bind(Key.RETURN, activate, true)
 bind(Key.NUM_FIVE, activate, true)
 bind(Key.BACKSPACE, back, true)
-bind(Key.ESCAPE, function() setOpen(false) end, true)
 
--- Toggles (god mode etc.) re-apply several times a second; menu refreshes too.
+-- Mouse: hover selects, click runs. Cheap when closed (returns at once).
+LoopAsync(30, function()
+    if not open then return false end
+    U.game(function()
+        if not open then return end
+        local m = UI.poll()
+        local changed = false
+        if m.clickTab then openTab(m.clickTab); changed = true end
+        local top, page = current()
+        if top and not m.clickTab then
+            if m.hoverRow then
+                local idx = view.first + m.hoverRow - 1
+                if selectable(page.items[idx]) then top.sel = idx; changed = true end
+            end
+            if m.clickRow then
+                local idx = view.first + m.clickRow - 1
+                if selectable(page.items[idx]) then top.sel = idx; activateItem(page.items[idx]); changed = true end
+            end
+        end
+        if changed then render() end
+    end)
+    return false
+end)
+
+-- Toggles (god mode, freeze, etc.) re-apply several times a second.
 LoopAsync(250, function()
     U.game(function()
         G.tick()
@@ -358,7 +475,9 @@ RegisterInitGameStatePostHook(function()
     U.game(function()
         UI.destroy()
         G.itemCats = nil
+        G.frozenAt = {}
         open = false
+        stack = {}
     end)
 end)
 

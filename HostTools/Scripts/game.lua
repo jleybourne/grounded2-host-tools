@@ -243,6 +243,7 @@ function G.tick()
                         sc:RestoreAll()
                     end
                 end
+                if f.frozen then G._holdFrozen(p, pawn) end
                 if f.stamina then
                     local st = pawn.StaminaComponent
                     if U.valid(st) and st.CurrentStamina < st.MaxStamina then st:Restore() end
@@ -251,6 +252,76 @@ function G.tick()
         end
     end
 end
+
+
+------------------------------------------------------------------------
+-- Things to do to other players
+------------------------------------------------------------------------
+
+G.frozenAt = {} -- name -> location
+
+function G.launch(pc)
+    local pawn = G.pawn(pc)
+    if not pawn then return false, "No character" end
+    pawn:LaunchCharacter({ X = 0.0, Y = 0.0, Z = 2200.0 }, false, true)
+    return true, "Launched " .. G.playerName(pc)
+end
+
+function G.hurt(pc, fraction)
+    local pawn = G.pawn(pc)
+    if not pawn then return false, "No character" end
+    local hc = healthOf(pawn)
+    if not U.valid(hc) then return false, "No health component" end
+    local max = hc.MaxHealth
+    local dmg = math.min(max - 1, hc.CurrentDamage + max * fraction)
+    hc:SetCurrentDamage(dmg)
+    return true, string.format("Hurt %s", G.playerName(pc))
+end
+
+function G.starve(pc)
+    local pawn = G.pawn(pc)
+    if not pawn then return false, "No character" end
+    local sc = pawn.SurvivalComponent
+    if not U.valid(sc) then return false, "No survival component" end
+    sc:SetCurrentFood(0.0)
+    sc:SetCurrentWater(0.0)
+    return true, "Starved " .. G.playerName(pc)
+end
+
+function G.clearInventory(pc)
+    local pawn = G.pawn(pc)
+    if not pawn then return false, "No character" end
+    local inv = pawn.InventoryComponent
+    if not U.valid(inv) then return false, "No inventory" end
+    inv:ServerRemoveAllItems()
+    return true, "Cleared inventory of " .. G.playerName(pc)
+end
+
+function G.setFrozen(pc, on)
+    local name = G.playerName(pc)
+    local pawn = G.pawn(pc)
+    if on and pawn then
+        local l = pawn:K2_GetActorLocation()
+        G.frozenAt[name] = { X = l.X, Y = l.Y, Z = l.Z }
+    else
+        G.frozenAt[name] = nil
+    end
+    G.flags[name] = G.flags[name] or {}
+    G.flags[name].frozen = on
+    return true, string.format("%s %s", on and "Froze" or "Unfroze", name)
+end
+
+-- Holds frozen players in place (called from G.tick).
+local function holdFrozen(p, pawn)
+    local at = G.frozenAt[p.name]
+    if not at then return end
+    local l = pawn:K2_GetActorLocation()
+    local dx, dy, dz = l.X - at.X, l.Y - at.Y, l.Z - at.Z
+    if dx * dx + dy * dy + dz * dz > 400 then
+        pawn:K2_TeleportTo(at, { Pitch = 0.0, Yaw = 0.0, Roll = 0.0 })
+    end
+end
+G._holdFrozen = holdFrozen
 
 ------------------------------------------------------------------------
 -- Items

@@ -11,22 +11,31 @@ An in-game host menu for Grounded 2, written as a [UE4SS](https://github.com/UE4
 
 ## Controls
 
+The menu matches the PEAK and R.E.P.O. host menus: a dark window with tabs, section headings and switch toggles. The mouse works too: hover a row to select it and click to run it.
+
 | Key | Action |
 | --- | --- |
-| F7 / Esc | Open / close the menu (while open the game gets no input, and you are invulnerable) |
+| F7 | Open / close (Esc also closes) |
+| Q / E | Previous / next tab |
 | Up / Down, Numpad 8 / 2 | Select |
-| Left / Right, Numpad 4 / 6 | Change a value, or jump 10 lines |
+| Left / Right, Numpad 4 / 6 | Change a value or flip a switch |
 | Enter, Numpad 5 | Run |
 | Backspace | Back |
 | Page Up / Page Down | Scroll long lists |
 
-## Features
+While the menu is open the game gets none of your input and you can't be hurt. God mode stays on after closing only if you switched it on.
 
-- **Players:** god mode, no hunger/thirst, infinite stamina, heal, revive, give items, teleport to, bring to me, kill and kick, all per player.
-- **Give items:** every item table the game has loaded (about 2,700 items), with a set quantity.
+## Tabs
+
+- **Players:** pick anyone in the game.
+  - *Protect:* god mode, no hunger or thirst, infinite stamina, heal, revive.
+  - *Give:* any item.
+  - *Move:* teleport to them, bring them to you, freeze in place, launch into the air.
+  - *Troll:* hurt, starve, clear inventory, kill, kick.
+- **Me:** your own survival switches, plus fly, ghost, one-hit kills, full restore, tame the nearest creature and toggle the HUD.
 - **Party:** teleport everyone to you, heal/revive/god everyone, recover backpacks, complete party quests, repair all items.
-- **World:** set or lock the time, time speed, skip hours, kill spawned creatures, respawn resources, end waves, reveal the map.
+- **World:** set or lock the time, time speed, skip hours, kill spawned creatures, respawn resources, end raids, reveal the map.
 - **Unlocks:** recipes, tech trees, research, perks, key items, POIs, science and upgrade points.
-- **Me:** fly, ghost, one-hit kills, full restore, tame nearest creature, toggle HUD.
+- **Items:** every item table the game has loaded (about 2,700 items), with a set quantity.
 
 Most actions use the game's own `SurvivalCheatManager`, and per-player actions call the game's health and survival components directly. Either way they need host (server) authority. If you join someone else's game, those options are greyed out.
