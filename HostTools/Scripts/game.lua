@@ -208,12 +208,27 @@ function G.setFlag(pc, key, on)
     return true, string.format("%s %s for %s", labels[key] or key, on and "ON" or "OFF", name)
 end
 
+-- While the menu is open the local player is always invulnerable.
+-- On close, god mode stays only if it was toggled on in the menu.
+G.menuOpen = false
+function G.setMenuOpen(on)
+    G.menuOpen = on
+    if on then return end
+    local pc = G.localPC()
+    local pawn = G.pawn(pc)
+    if pawn then
+        local name = G.playerName(pc)
+        if not G.flag(name, "god") then setGodRaw(pawn, name, false) end
+    end
+end
+
 -- Re-applies toggles. Called on the game thread several times a second.
 function G.tick()
-    if next(G.flags) == nil then return end
+    if next(G.flags) == nil and not G.menuOpen then return end
     for _, p in ipairs(G.players()) do
-        local f = G.flags[p.name]
-        if f then
+        local f = G.flags[p.name] or {}
+        if p.isLocal and G.menuOpen then f = { god = true, food = f.food, stamina = f.stamina } end
+        if next(f) ~= nil then
             local pawn = G.pawn(p.pc)
             if pawn then
                 if f.god then

@@ -13,7 +13,7 @@ An in-game host menu for Grounded 2, written as a [UE4SS](https://github.com/UE4
 
 | Key | Action |
 | --- | --- |
-| F7 | Open / close the menu |
+| F7 / Esc | Open / close the menu (while open the game gets no input, and you are invulnerable) |
 | Up / Down, Numpad 8 / 2 | Select |
 | Left / Right, Numpad 4 / 6 | Change a value, or jump 10 lines |
 | Enter, Numpad 5 | Run |

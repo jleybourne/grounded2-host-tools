@@ -5,7 +5,7 @@ local U = require("util")
 local G = require("game")
 local UI = require("ui")
 
-local VERSION = "0.1.0"
+local VERSION = "0.2.0"
 
 local open = false
 local stack = {}          -- { page = fn, args = {...}, sel = 1 }
@@ -13,6 +13,7 @@ local status, statusUntil = "", 0
 local giveQty = 1
 local timeHour = 12
 local timeSpeed = 1.0
+local setOpen -- defined below; forward-declared so pages can close the menu
 local QTYS = { 1, 5, 10, 25, 50, 100, 250, 999 }
 
 local function setStatus(ok, msg)
@@ -41,7 +42,7 @@ end
 function Pages.main()
     local host = G.isHost()
     return {
-        title = "HOST TOOLS " .. VERSION .. (host and "" or "  (not host: most options need you to host)"),
+        title = host and ("Host Tools " .. VERSION) or ("Host Tools " .. VERSION .. "  (not hosting)"),
         items = {
             { kind = "page", label = "Players", page = Pages.players },
             { kind = "page", label = "Give items (me)", page = Pages.giveCats, args = { "__me" } },
@@ -49,7 +50,7 @@ function Pages.main()
             { kind = "page", label = "World and time", page = Pages.world },
             { kind = "page", label = "Unlocks and progress", page = Pages.unlocks },
             { kind = "page", label = "Movement and cheats (me)", page = Pages.me },
-            { kind = "action", label = "Close menu", run = function() open = false; UI.show(false) end },
+            { kind = "action", label = "Close menu", run = function() setOpen(false) end },
         },
     }
 end
@@ -220,33 +221,46 @@ local function current()
     return top, page
 end
 
-local function itemText(it)
-    local t = it.label or ""
-    if it.kind == "page" then t = t .. "  >" end
-    if it.kind == "toggle" then t = string.format("%s:  %s", t, it.get() and "ON" or "off") end
-    if it.kind == "number" then t = string.format("%s:  < %s >", t, it.get()) end
-    return t
+local function itemCells(it)
+    local label, value, color = it.label or "", "", nil
+    if it.kind == "page" then value = ">" ; color = UI.C.hint end
+    if it.kind == "toggle" then
+        local on = it.get()
+        value = on and "ON" or "OFF"
+        color = on and UI.C.on or UI.C.off
+    end
+    if it.kind == "number" then value = "<  " .. it.get() .. "  >" end
+    if it.kind == "info" then color = UI.C.hint end
+    return label, value, color
 end
 
 local function render()
     if not open then return end
     local top, page = current()
     if not top then return end
-    local rows = { { text = page.title, style = "title" } }
-    local visible = UI.LINES - 3
+    local crumbs = {}
+    for _, s in ipairs(stack) do crumbs[#crumbs + 1] = s.title or "?" end
+    top.title = page.title
+    crumbs[#crumbs] = page.title
+    local model = { crumb = table.concat(crumbs, "   /   "), rows = {} }
+    local visible = UI.ROWS
     local first = 1
     if top.sel > visible then first = top.sel - visible + 1 end
     for i = first, math.min(#page.items, first + visible - 1) do
         local it = page.items[i]
-        local selected = i == top.sel
-        local style = it.disabled and "dim" or (selected and "sel" or "text")
-        rows[#rows + 1] = { text = (selected and "> " or "   ") .. itemText(it), style = style }
+        local label, value, color = itemCells(it)
+        model.rows[#model.rows + 1] = { label = label, value = value, valueColor = color,
+            selected = (i == top.sel), disabled = it.disabled }
     end
-    while #rows < UI.LINES - 1 do rows[#rows + 1] = { text = " " } end
-    local s = (os.clock() < statusUntil and status ~= "") and status
-        or string.format("%d/%d   F7 close  Enter run  Bksp back  Arrows move/change", top.sel, #page.items)
-    rows[UI.LINES] = { text = s, style = "status" }
-    UI.render(rows)
+    if os.clock() < statusUntil and status ~= "" then
+        model.status = status
+        model.statusColor = status:sub(1, 2) == "! " and UI.C.bad or UI.C.good
+    else
+        local more = #page.items > visible and string.format("   (%d more, PgUp/PgDn)", #page.items - visible) or ""
+        model.status = string.format("%d / %d%s", top.sel, #page.items, more)
+        model.statusColor = UI.C.hint
+    end
+    UI.render(model)
 end
 
 local function move(d)
@@ -283,19 +297,22 @@ local function change(d)
     else move(d * 10) end
 end
 
-local function back()
-    if #stack > 1 then stack[#stack] = nil else open = false; UI.show(false) end
-end
-
-local function toggleMenu()
-    open = not open
-    if open then
+setOpen = function(on)
+    open = on
+    if on then
         if not UI.valid() then UI.build() end
         stack = { { page = Pages.main, args = {}, sel = 1 } }
     end
-    UI.show(open)
+    G.setMenuOpen(on)
+    UI.show(on, G.localPC())
     render()
 end
+
+local function back()
+    if #stack > 1 then stack[#stack] = nil else setOpen(false) end
+end
+
+local function toggleMenu() setOpen(not open) end
 
 -- Key handlers run off the game thread; marshal everything onto it.
 local function bind(key, fn, needsOpen)
@@ -322,12 +339,16 @@ bind(Key.PAGE_DOWN, function() move(10) end, true)
 bind(Key.RETURN, activate, true)
 bind(Key.NUM_FIVE, activate, true)
 bind(Key.BACKSPACE, back, true)
+bind(Key.ESCAPE, function() setOpen(false) end, true)
 
 -- Toggles (god mode etc.) re-apply several times a second; menu refreshes too.
 LoopAsync(250, function()
     U.game(function()
         G.tick()
-        if open then render() end
+        if open then
+            UI.keepFocus(G.localPC())
+            render()
+        end
     end)
     return false
 end)
